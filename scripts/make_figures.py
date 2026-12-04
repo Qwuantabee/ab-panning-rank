@@ -67,7 +67,9 @@ fig.savefig(FIG / "discovery-funnel.png", bbox_inches="tight")
 plt.close(fig)
 
 # ---------------------------------------------------------------- 2. enrichment volcano
-fc_col = next((c for c in sorted(scored.columns) if c.endswith("_log2fc") and c.startswith("r3")), None)
+fc_col = next(
+    (c for c in sorted(scored.columns) if c.endswith("_log2fc") and c.startswith("r3")), None
+)
 q_col = "q_value" if "q_value" in scored.columns else None
 if fc_col and q_col:
     fc = scored[fc_col].astype(float)
