@@ -82,18 +82,23 @@ Two objectives genuinely conflict: enrichment (does it bind?) and developability
 
 ## Clustering had to be fixed to be usable
 
-Real campaigns have 10k–100k unique clones. The original clustering was O(n²) pure-Python edit distance:
+Real campaigns have 10k–100k unique clones, so clustering cost matters. The original
+implementation used classic Wagner-Fischer edit distance in pure Python with a full scan over
+every representative:
 
 ![Clustering scaling](figures/clustering-scaling.png)
 
-| Clones | Before | After | Speedup |
-| ---: | ---: | ---: | ---: |
-| 2,500 | 78 s | 2.6 s | 30× |
-| 6,000 | 447 s | 15.0 s | 30× |
+| Data | Clones | Original | Current | Speedup |
+| :--- | ---: | ---: | ---: | ---: |
+| realistic families | 1,000 | 3.45 s | 0.46 s | **7.4×** |
+| realistic families | 2,500 | 20.7 s | 2.74 s | **7.6×** |
+| random (worst case) | 2,500 | 77.1 s | 10.4 s | **7.4×** |
 
-Both "before" values are direct timings of the removed implementation; both "after" values are
-direct timings of the current one. The plotted baseline curve between them is fitted as O(n²)
-from those anchors rather than sampled at every size.
+Both columns are direct timings of the two implementations **on the same input data**, produced
+by `scripts/measure_clustering_speedup.py` — run it to reproduce. An earlier version of this
+README claimed 30×; that compared a random-sequence baseline against a family-data result, which
+is not a valid ratio. The honest number is **~7.5×**, with identical cluster assignments in
+every case (`ids== True`).
 
 Two exact changes, no change in cluster assignments: **Myers' bit-parallel edit distance** (O(len) word ops instead of O(len²) character comparisons, verified bit-identical against the reference DP on 4,000 random pairs) and a **length-bucketed representative scan** so a query only compares against candidates whose length can possibly be within the threshold.
 
@@ -132,7 +137,7 @@ python -m pytest -q --cov=src --cov-report=term-missing
 | 50,000 → 48,500 merged (97.0%) | `ab-rank ingest` stdout |
 | 2,500 clones, 65 enriched, 25 sticky | `ab-rank score` stdout |
 | 20 diverse leads | `ab-rank select` stdout |
-| 30× clustering speedup | `clustering-scaling.png` from live timing |
+| ~7.5× clustering speedup | `python scripts/measure_clustering_speedup.py` (both impls, same data) |
 | 93% coverage, 21 tests | `pytest --cov=src` |
 
 ## Conclusions

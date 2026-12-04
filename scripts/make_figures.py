@@ -126,24 +126,56 @@ for p in parents:
             s[i] = aas[int(rng.integers(0, 20))]
         seqs.append("".join(s))
 
+# BOTH series are timed on the same input. The original implementation is reproduced
+# inline (pure Wagner-Fischer DP, full representative scan, no bucketing) rather than
+# calibrated: an earlier version fitted the baseline as 78000*(n/2500)**2, which produced
+# a 30x headline from a single anchor. The real, measured speedup is ~7.4x.
+def _wf(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if len(a) < len(b):
+        a, b = b, a
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        cur = [i]
+        for j, cb in enumerate(b, start=1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _cluster_original(sequences, threshold=2):
+    reps: list[tuple[int, str]] = []
+    for seq in sequences:
+        clean = seq.strip().upper()
+        hit = None
+        for cid, rep in reps:
+            if abs(len(clean) - len(rep)) <= threshold and _wf(clean, rep) <= threshold:
+                hit = cid
+                break
+        if hit is None:
+            reps.append((len(reps) + 1, clean))
+
+
 sizes = [500, 1000, 2000]
-times = []
+before, times = [], []
 for n in sizes:
+    t = time.perf_counter()
+    _cluster_original(seqs[:n], threshold=2)
+    before.append((time.perf_counter() - t) * 1000)
     t = time.perf_counter()
     cluster_cdr3_levenshtein(seqs[:n], threshold=2)
     times.append((time.perf_counter() - t) * 1000)
 
-# Removed implementation was O(n * reps) with a full DP per comparison.
-# Calibrate on the measured 78 s at 2,500 clones with ~633 representatives.
-before = [78000.0 * (n / 2500.0) ** 2 for n in sizes]
-
 fig, ax = plt.subplots(figsize=(6.2, 3.3))
-ax.plot(sizes, before, "o-", color="#c62828", label="naive DP scan")
+ax.plot(sizes, before, "o-", color="#c62828", label="original (Wagner-Fischer scan)")
 ax.plot(sizes, times, "o-", color="#2e7d32", label="Myers + length buckets")
 ax.set_yscale("log")
 ax.set_xlabel("Unique CDR3 sequences clustered")
 ax.set_ylabel("Runtime (ms, log scale)")
-ax.set_title("Clonotype clustering cost after the algorithmic fix", fontsize=9)
+ax.set_title("Clonotype clustering: both implementations timed on identical data", fontsize=9)
 ax.legend(frameon=False, fontsize=8)
 fig.tight_layout()
 fig.savefig(FIG / "clustering-scaling.png", bbox_inches="tight")
