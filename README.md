@@ -55,9 +55,9 @@ Everything left of centre is *depleted* — statistically significant but going 
 | Total clones | 2,500 | Quantified variants |
 | Sticky / parasitic flagged | **25** | Enriched in negative control too |
 | Enriched, non-sticky (q<0.01) | **65** | Genuine candidates |
-| Depleted but significant (q<0.01) | 1,276 | Significant, wrong direction |
+| Depleted but significant (q<0.01) | 1,251 | Significant, wrong direction |
 
-The `1,276` figure is the trap. A pipeline that reports "1,341 significant hits" is technically correct and practically useless.
+The `1,251` figure is the trap. A pipeline that reports "1,341 significant hits" is technically correct and practically useless. Note the arithmetic closes: `65 + 1,251 + 25 = 1,341`.
 
 ## Developability: bind hard is not the same as build reliably
 
@@ -90,6 +90,10 @@ Real campaigns have 10k–100k unique clones. The original clustering was O(n²)
 | ---: | ---: | ---: | ---: |
 | 2,500 | 78 s | 2.6 s | 30× |
 | 6,000 | 447 s | 15.0 s | 30× |
+
+Both "before" values are direct timings of the removed implementation; both "after" values are
+direct timings of the current one. The plotted baseline curve between them is fitted as O(n²)
+from those anchors rather than sampled at every size.
 
 Two exact changes, no change in cluster assignments: **Myers' bit-parallel edit distance** (O(len) word ops instead of O(len²) character comparisons, verified bit-identical against the reference DP on 4,000 random pairs) and a **length-bucketed representative scan** so a query only compares against candidates whose length can possibly be within the threshold.
 
