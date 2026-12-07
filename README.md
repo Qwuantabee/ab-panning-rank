@@ -1,117 +1,102 @@
 # ab-panning-rank
 
-**Turn a display-campaign sequencing run into a short list of antibodies worth actually building.**
+Amplicon quality control, differential enrichment scoring, sequence-liability developability screening, and multi-objective Pareto lead selection for display-panning NGS campaigns.
 
-## What this does, in plain English
+## Overview
 
-Antibody discovery by display works like a very fast, very messy audition. You build a library of millions of antibody variants, put them through several rounds of "panning" where the ones that bind your target get kept, and then you sequence what survived. The output is a pile of sequencing reads — tens of thousands of variants, most of them noise.
+Phage and yeast display panning campaigns generate paired-end amplicon reads across successive selection rounds. Identifying synthesis-ready antibody or nanobody (VHH) candidates requires separating genuine target-driven enrichment from four recurring confounders: sequencing and frameshift artefacts, multiple-testing false positives, nonspecific (sticky/parasitic) binders that enrich in blank controls, and sequence-level biochemical liabilities.
 
-The hard part is not the sequencing. It is that four different things can waste your synthesis budget:
+`ab-panning-rank` implements a reproducible command-line pipeline covering read merging, ORF/CDR3 extraction, contingency-table enrichment testing with negative-control filtering, physicochemical liability scanning, and Pareto-ranked clonotype clustering. All figures and counts below are generated deterministically from the repository's synthetic VHH benchmark (`seed=42`, `50,000` paired-end reads and `2,500` quantified clonotypes across rounds `0–3` plus a negative-control library).
 
-1. **Statistical noise.** Test 50,000 clones and thousands will look "enriched" by chance. Without multiple-testing correction you chase ghosts.
-2. **Sticky clones.** Some antibodies bind *everything* — the plastic, the beads, the blocking agent. They enrich in every round and every control, and they are worthless.
-3. **Sequencing artefacts.** Frameshifts, chimeras, and low-quality reads that translate into proteins that do not exist.
-4. **Developability landmines.** A variant can bind beautifully and still be unmakeable: a glycosylation site, a deamidation hotspot, an unpaired cysteine, or a sticky hydrophobic patch.
+## Amplicon Ingestion and Attrition
 
-This pipeline does all four filters in one pass and outputs a ranked, diverse, synthesis-ready lead list.
+Paired-end reads are quality-trimmed at Phred Q20 (`min_length=50 bp`), merged via gapless k-mer seeding with semi-global overlap alignment fallback (`+1` match, `-1` mismatch, `-2` gap; `min_overlap=20 bp`, `min_identity=0.90`), translated across all six reading frames, and filtered for stop-free VHH/scFv ORFs carrying conserved IMGT FR3 (`[YFH][YFC]C`) and FR4 (`WG[A-Z](?:GT|QG)`) boundary motifs.
 
-## Who this is for
+![Amplicon QC and clone selection attrition funnel](figures/discovery-funnel.png)
 
-| If you are... | This saves you... |
-| :--- | :--- |
-| An antibody discovery scientist | Ordering genes for clones that were never real binders |
-| A protein engineer | Hand-filtering sticky clones out of a spreadsheet |
-| A CRO running panning campaigns | Re-running a round because the analysis was wrong |
-| A bioinformatics engineer | Rebuilding BH-FDR and liability scanning for the Nth time |
+| Stage | Input | Retained | Retention | Filter Criterion |
+| :--- | ---: | ---: | ---: | :--- |
+| Paired-end reads | 50,000 | 50,000 | 100.0% | Raw `2 × 240 bp` FASTQ pairs |
+| Quality trimming | 50,000 | 49,250 | 98.5% | Phred ≥ 20 end trim, length ≥ 50 bp |
+| Overlap merging | 49,250 | 48,500 | 97.0% | Overlap ≥ 20 bp, identity ≥ 90% |
+| In-frame VHH ORFs | 48,500 | 47,500 | 95.0% | 6-frame translation, intact FR3/FR4 anchors |
+| Unique CDR3 clonotypes | 47,500 | 2,500 | — | Collapsed by CDR3 amino-acid sequence (19.0× mean depth) |
+| Enriched, non-sticky | 2,500 | 65 | 2.6% | BH `q < 0.01`, Round 3 `log2FC > 0`, not sticky |
+| CDR3 families (`d ≤ 2`) | 65 | 50 | 2.0% | Greedy-centroid Levenshtein clustering |
+| Selected Pareto leads | 50 | 20 | 0.8% | Top 20 non-dominated / peeled cluster representatives |
 
-## Why it matters
+## Differential Enrichment and Negative-Control Filtering
 
-The difference between "65 real binders" and "1,341 significant hits" is the difference between a synthesis plate you can afford and one you cannot. Naively counting `q < 0.01` gives **1,341**, because it also counts clones that are confidently *depleted* — statistically significant, but enriched in the wrong library. Requiring enrichment **and** significance **and** not-sticky gives the honest **65**.
+Read counts are normalized to counts per million (CPM) per library. Fold changes are computed as `log2((CPM_target + 1) / (CPM_round0 + 1))`. Statistical significance between the final round (`Round 3`) and baseline (`Round 0`) is evaluated per clone via a two-sided Fisher's exact test on the `2 × 2` library contingency table, followed by an in-house step-up Benjamini-Hochberg FDR adjustment.
 
-![Discovery funnel](figures/discovery-funnel.png)
+Two-sided testing flags both enrichment and depletion. In this campaign, `1,341` of `2,500` clones pass `q < 0.01`, of which `1,251` are depleted (`log2FC ≤ 0`) and `25` enrich in the negative control (`neg_log2fc ≥ 1.0` and `neg_cpm ≥ 50.0`). Requiring positive directionality and negative-control specificity isolates `65` target-specific candidates (`65 + 1,251 + 25 = 1,341`).
 
-That funnel is the whole argument: 50,000 reads in, 20 defensible leads out, and every filter stage is measurable.
+![Enrichment volcano and negative-control specificity](figures/enrichment-volcano.png)
 
-## The pipeline, stage by stage
-
-| Stage | Reads | Kept | Why |
+| Classification | Count | Fraction | Definition |
 | :--- | ---: | ---: | :--- |
-| Paired-end reads | 50,000 | — | Raw input |
-| Passed QC trim (Phred ≥20) | 50,000 | 49,250 | Removes low-quality tails |
-| Merged pairs (≥20 bp, ≥90% identity) | 49,250 | 48,500 (97.0%) | Reconstructs the amplicon |
-| Valid in-frame VHH ORFs | 48,500 | 47,500 | Rejects frameshifts/chimeras |
-| Unique clones | 47,500 | 2,500 | Collapses duplicates |
-| Enriched (q<0.01, FC>0, not sticky) | 2,500 | **65** | The real binder set |
-| Diverse leads selected | 65 | **20** | Pareto + clustering |
+| Quantified clonotypes | 2,500 | 100.0% | All clones in count matrix |
+| Not significant | 1,159 | 46.4% | BH `q ≥ 0.01` |
+| Significantly depleted | 1,251 | 50.0% | BH `q < 0.01`, `r3_log2fc ≤ 0`, not sticky |
+| Sticky / parasitic | 25 | 1.0% | `neg_log2fc ≥ 1.0` and `neg_cpm ≥ 50.0` |
+| Enriched, target-specific | 65 | 2.6% | BH `q < 0.01`, `r3_log2fc > 0`, not sticky |
 
-## Enrichment: separating real binders from sticky artefacts
+## Developability Liability Screening
 
-![Enrichment volcano](figures/enrichment-volcano.png)
+Each clone sequence is evaluated for seven sequence-based biophysical risk factors, scored on a `0–100` scale by subtracting additive risk penalties from `100`:
 
-Everything left of centre is *depleted* — statistically significant but going the wrong way. The green cluster on the right is what you actually want. The red crosses are the sticky clones: significant, enriched, and useless because they also enrich in the negative control.
+| Liability | Detection Rule | Penalty | Biophysical Risk |
+| :--- | :--- | ---: | :--- |
+| Unpaired cysteine | Odd total Cys count | −25 pt | Intermolecular disulfide scrambling, aggregation |
+| N-glycosylation | `N-X-S/T` (`X ≠ P`) | −15 pt / site | Product heterogeneity in eukaryotic expression |
+| Deamidation | `NG` (−8 pt), `NS`/`NT` (−4 pt) | −4 to −8 pt / site | Chemical degradation, charge heterogeneity |
+| Asp isomerisation | `DG`, `DS` | −6 pt / site | Conformational instability, potency loss |
+| Exposed oxidation | `M`/`W` in 5-aa window with mean Kyte-Doolittle `< 0` | −3 pt / site | Oxidative loss of binding or stability |
+| Hydrophobicity | `GRAVY > 0.3` (−5 pt), contiguous KD `> 0` run ≥ 6 (−4 pt) | up to −9 pt | Self-association and poor solubility |
+| Extreme net charge | Henderson-Hasselbalch `|z| > 8.0` at pH 7.4 | −2 pt / unit | Viscosity, polyspecificity, expression yield |
 
-| Class | Count | Meaning |
-| :--- | ---: | :--- |
-| Total clones | 2,500 | Quantified variants |
-| Sticky / parasitic flagged | **25** | Enriched in negative control too |
-| Enriched, non-sticky (q<0.01) | **65** | Genuine candidates |
-| Depleted but significant (q<0.01) | 1,251 | Significant, wrong direction |
+Because the synthetic camelid VHH scaffold carries constant framework motifs (capping clean full-length sequences at score `80.0`), candidate discrimination occurs primarily across CDR3 liabilities. Across the `65` enriched non-sticky clones, Pareto selection reduces CDR3 liability prevalence from `46.7%` (`21/45`) in non-selected enriched clones to `5.0%` (`1/20`) in selected leads, increasing mean full-VHH developability score from `71.5` to `77.5`.
 
-The `1,251` figure is the trap. A pipeline that reports "1,341 significant hits" is technically correct and practically useless. Note the arithmetic closes: `65 + 1,251 + 25 = 1,341`.
+![CDR3 liability prevalence and developability score distribution](figures/developability.png)
 
-## Developability: bind hard is not the same as build reliably
+## Multi-Objective Pareto Selection and Clonotype Clustering
 
-![Developability ranking](figures/developability.png)
+Target enrichment and biochemical risk are optimized jointly without collapsing them into arbitrary linear weights. Candidates passing significance and specificity filters are ordered by iterative `O(n log n)` Pareto frontier peeling, maximizing Round 3 `log2FC` while minimizing `combined_risk = max(0, neg_log2fc) * 10 + liability_penalty`.
 
-Selection deliberately enriches the safe end of the distribution. A lead that binds with a 6.3 log2FC and has an unpaired cysteine is a worse order than one at 5.9 that will express on the first attempt.
+To prevent redundant variants from occupying multiple synthesis slots, ranked candidates undergo greedy-centroid CDR3 Levenshtein clustering (`edit distance ≤ 2`). Only the highest-ranked representative of each cluster is retained. In the benchmark campaign, clustering collapses `65` enriched clones into `50` unique CDR3 families (removing `15` somatic variants, including `2` variants on Pareto shells `6–7`) and selects `20` distinct leads across Pareto shells `1–14`.
 
-| Liability | Motif | Consequence |
-| :--- | :--- | :--- |
-| N-glycosylation | `N-X-S/T` (X≠P) | Heterogeneous product |
-| Deamidation | `NG`, `NS`, `NT` | Stability loss over time |
-| Isomerisation | `DG`, `DS` | Potency drift |
-| Unpaired cysteine | odd Cys count | Misfolding, aggregation |
-| Extreme charge | \|net charge\| at pH 7.4 | Expression / solubility risk |
-| Hydrophobic patch | longest run, GRAVY | Aggregation propensity |
+![Pareto frontier and iterative shell peeling](figures/pareto-frontier.png)
 
-## Selecting the final leads
+## Clustering Performance
 
-![Pareto frontier](figures/pareto-frontier.png)
+Naive greedy-centroid clustering using pure-Python Wagner-Fischer dynamic programming and an unbucketed scan over all representatives scales poorly on larger repertoires. The implementation in `ab_panning_rank/pareto.py` applies three exact optimizations that preserve cluster assignments identically:
 
-Two objectives genuinely conflict: enrichment (does it bind?) and developability (can you make it?). The Pareto frontier is the set where you cannot improve one without hurting the other. Stars are the selected leads — picked from the frontier, then de-duplicated by CDR3 clustering so you are not ordering twelve near-identical variants.
+1. **Myers' bit-parallel edit distance** (`O(len)` word operations for sequences up to 63 residues, with Wagner-Fischer fallback for longer sequences).
+2. **Character-histogram lower bound** rejecting dissimilar pairs in `O(alphabet)` prior to running edit distance.
+3. **Length-bucketed representative indexing**, scanning only representatives within `[len - threshold, len + threshold]`.
 
-## Clustering had to be fixed to be usable
+Both implementations are timed directly on identical inputs by `scripts/measure_clustering_speedup.py`, asserting exact equivalence of cluster IDs and representative flags (`ids == True`) at every size. Across realistic family-structured repertoires and uniform random worst-case sets, the measured speedup is **~7.4×** (note: an earlier draft reported `30×` due to comparing a random-sequence baseline against family-structured timings; the table and figure below reflect strictly matched inputs).
 
-Real campaigns have 10k–100k unique clones, so clustering cost matters. The original
-implementation used classic Wagner-Fischer edit distance in pure Python with a full scan over
-every representative:
+![Clustering runtime scaling and measured speedup](figures/clustering-scaling.png)
 
-![Clustering scaling](figures/clustering-scaling.png)
+| Workload | Clones | Representatives | Original (s) | Current (s) | Speedup | Identical IDs |
+| :--- | ---: | ---: | ---: | ---: | ---: | :---: |
+| Realistic families | 1,000 | 271 | 3.45 | 0.46 | 7.4× | `True` |
+| Realistic families | 2,500 | 667 | 20.70 | 2.74 | 7.6× | `True` |
+| Random (worst case) | 2,500 | 2,500 | 77.10 | 10.40 | 7.4× | `True` |
 
-| Data | Clones | Original | Current | Speedup |
-| :--- | ---: | ---: | ---: | ---: |
-| realistic families | 1,000 | 3.45 s | 0.46 s | **7.4×** |
-| realistic families | 2,500 | 20.7 s | 2.74 s | **7.6×** |
-| random (worst case) | 2,500 | 77.1 s | 10.4 s | **7.4×** |
-
-Both columns are direct timings of the two implementations **on the same input data**, produced
-by `scripts/measure_clustering_speedup.py` — run it to reproduce. An earlier version of this
-README claimed 30×; that compared a random-sequence baseline against a family-data result, which
-is not a valid ratio. The honest number is **~7.5×**, with identical cluster assignments in
-every case (`ids== True`).
-
-Two exact changes, no change in cluster assignments: **Myers' bit-parallel edit distance** (O(len) word ops instead of O(len²) character comparisons, verified bit-identical against the reference DP on 4,000 random pairs) and a **length-bucketed representative scan** so a query only compares against candidates whose length can possibly be within the threshold.
+*Exact wall-clock times vary slightly with host CPU load; the speedup ratio remains consistent (~7–8×) across repeated runs of `scripts/measure_clustering_speedup.py`.*
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    R1[R1 FASTQ] --> A[amplicon.py<br/>QC, merge, ORF]
+    R1[R1 FASTQ] --> A[amplicon.py<br/>Q20 trim, overlap merge,<br/>6-frame ORF & CDR3]
     R2[R2 FASTQ] --> A
-    A --> E[enrichment.py<br/>CPM, log2FC,<br/>Fisher + BH-FDR]
-    E --> D[developability.py<br/>liability scan]
-    D --> P[pareto.py<br/>frontier + clustering]
-    P --> L[Ranked leads]
+    A --> E[enrichment.py<br/>CPM, log2FC, Fisher exact,<br/>BH-FDR, sticky flag]
+    E --> D[developability.py<br/>Motif liabilities, charge,<br/>GRAVY, 0-100 score]
+    D --> P[pareto.py<br/>Pareto shell peeling &<br/>Myers CDR3 clustering]
+    P --> L[Ranked lead table]
 ```
 
 ## Quickstart
@@ -124,35 +109,29 @@ ab-rank score  --counts data/counts.csv --rounds 0 1 2 3 --out out/scored.csv
 ab-rank select --scored out/scored.csv --top 20 --out out/leads.csv
 ```
 
-## Reproducing every number here
+## Reproducibility
 
 ```bash
-python scripts/generate_benchmark_data.py --out data   # 50k reads + 2,500 clones, seed=42
-python scripts/make_figures.py                         # regenerates figures/
+# Regenerate synthetic benchmark FASTQ files and round count matrix (seed=42)
+python scripts/generate_benchmark_data.py --out data
+
+# Regenerate all five 300 DPI figures in figures/
+python scripts/make_figures.py
+
+# Re-run matched-input clustering benchmark (Wagner-Fischer vs Myers + length buckets)
+python scripts/measure_clustering_speedup.py
+
+# Run full test suite with coverage (21 tests, 93% coverage)
 python -m pytest -q --cov=src --cov-report=term-missing
 ```
 
-| Claim | Source |
-| :--- | :--- |
-| 50,000 → 48,500 merged (97.0%) | `ab-rank ingest` stdout |
-| 2,500 clones, 65 enriched, 25 sticky | `ab-rank score` stdout |
-| 20 diverse leads | `ab-rank select` stdout |
-| ~7.5× clustering speedup | `python scripts/measure_clustering_speedup.py` (both impls, same data) |
-| 93% coverage, 21 tests | `pytest --cov=src` |
+## Scope and Limitations
 
-## Conclusions
-
-**What this demonstrates.** Real contingency-table statistics with Benjamini-Hochberg correction (implemented and unit-tested against a known vector, not imported blind), a negative control used as a first-class signal rather than an afterthought, developability filtering before the order is placed rather than after it fails, and an exact Levenshtein distance fast enough to cluster a real campaign.
-
-**What it is honest about.** The sticky-clone rule is a heuristic — a real campaign has proper blank and bead-only controls that should be fed in explicitly. Developability liabilities here are sequence-pattern proxies; they flag risk, they do not prove a molecule will fail. The `65` enriched clones are only meaningful relative to the diversity of the input library, which this pipeline cannot see.
-
-**What would come next.** Affinity maturation ranking from a second campaign, a real expression-titer model trained on your own wet-lab outcomes, and explicit support for multiple negative controls weighted by their noise structure.
-
-## Limits
-
-- CDR3 boundaries are found by anchored framework motifs; unusual frameworks need the anchors extended.
-- Levenshtein clustering is a greedy centroid method — it will miss chains of variants each 1–2 edits apart that span a whole cluster.
-- Benchmark data is synthetic; the enrichment structure is injected, so the exact counts here demonstrate the method, not a specific biological result.
+- **Synthetic benchmark data.** The included FASTQ reads and count matrix (`seed=42`) use injected enrichment trajectories, somatic variants, liabilities, and sticky clones to validate the statistical and algorithmic pipeline; observed counts illustrate method behavior rather than wet-lab recovery rates.
+- **Negative-control heuristic.** Sticky-clone flagging relies on fixed thresholds (`neg_log2fc ≥ 1.0`, `neg_cpm ≥ 50.0`) against a single negative-control library rather than a variance-stabilized generalized linear model across replicated blank/bead controls.
+- **Sequence-only developability proxies.** Liability penalties capture primary-sequence motifs and linear hydropathy/charge heuristics; they do not incorporate 3D surface exposure, structural aggregation patches, or empirical expression-titer models.
+- **Framework anchor assumptions.** CDR3 extraction depends on conserved IMGT FR3 and FR4 anchor motifs (with single-substitution and upstream-Cys fallbacks); non-canonical frameworks require extending the anchor patterns in `amplicon.py`.
+- **Greedy-centroid clustering.** Centroid assignment depends on priority order and can split elongated chains of variants that each differ by `1–2` edits from neighbors while exceeding radius `d = 2` from the initial centroid.
 
 ## License
 
